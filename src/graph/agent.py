@@ -1,19 +1,60 @@
 from langgraph.graph import StateGraph, END
 
 from graph.state import AgentState
-from graph.nodes import transform_text, handle_error, finalize
-from graph.edges import after_transform
+from graph.nodes import (
+    profile_dataset,
+    plan_and_generate_sql,
+    execute_sql,
+    retry_sql,
+    summarize_answer,
+    finalize,
+    handle_error,
+)
+from graph.edges import (
+    after_profile,
+    after_plan,
+    after_execute,
+    after_summarize,
+)
 
 
-def _build_graph() -> StateGraph:
+def _build_graph():
     g = StateGraph(AgentState)
-    g.add_node("transform_text", transform_text)
-    g.add_node("handle_error", handle_error)
+    g.add_node("profile_dataset", profile_dataset)
+    g.add_node("plan_and_generate_sql", plan_and_generate_sql)
+    g.add_node("execute_sql", execute_sql)
+    g.add_node("retry_sql", retry_sql)
+    g.add_node("summarize_answer", summarize_answer)
     g.add_node("finalize", finalize)
-    g.set_entry_point("transform_text")
+    g.add_node("handle_error", handle_error)
+
+    g.set_entry_point("profile_dataset")
     g.add_conditional_edges(
-        "transform_text",
-        after_transform,
+        "profile_dataset",
+        after_profile,
+        {
+            "plan_and_generate_sql": "plan_and_generate_sql",
+            "handle_error": "handle_error",
+        },
+    )
+    g.add_conditional_edges(
+        "plan_and_generate_sql",
+        after_plan,
+        {"execute_sql": "execute_sql", "handle_error": "handle_error"},
+    )
+    g.add_conditional_edges(
+        "execute_sql",
+        after_execute,
+        {
+            "summarize_answer": "summarize_answer",
+            "retry_sql": "retry_sql",
+            "handle_error": "handle_error",
+        },
+    )
+    g.add_edge("retry_sql", "execute_sql")
+    g.add_conditional_edges(
+        "summarize_answer",
+        after_summarize,
         {"finalize": "finalize", "handle_error": "handle_error"},
     )
     g.add_edge("finalize", END)

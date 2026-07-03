@@ -1,0 +1,11 @@
+order_id,region,product,quantity,revenue
+1001,North,Widget,4,120.00
+1002,South,Gadget,2,90.50
+1003,East,Widget,7,210.00
+1004,West,Doohickey,1,45.25
+1005,North,Gadget,5,226.25
+1006,South,Widget,3,90.00
+1007,East,Doohickey,9,407.25
+1008,West,Gadget,6,271.50
+1009,North,Widget,2,60.00
+1010,South,Doohickey,4,181.00

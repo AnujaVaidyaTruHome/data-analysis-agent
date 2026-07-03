@@ -1,29 +1,219 @@
+"""LangGraph nodes for the data-analysis agent.
+
+Each node wraps its body so a fatal error is captured on ``state["error"]``
+(routed to ``handle_error`` by the edges) and one structured trace line with the
+``run_id`` + latency is emitted per node. LLM calls run for real against Gemini.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from functools import wraps
 from pathlib import Path
 
+from analytics import duckdb_engine
+from config.settings import get_settings
 from graph.state import AgentState
 from llm.client import LLMClient
+from observability.events import get_logger
 
-_PROMPT_PATH = Path(__file__).parent.parent / "prompts" / "transform.md"
-
-
-def _load_prompt() -> str:
-    return _PROMPT_PATH.read_text(encoding="utf-8").strip()
+_PROMPTS = Path(__file__).parent.parent / "prompts"
+_log = get_logger("graph")
 
 
-def transform_text(state: AgentState) -> AgentState:
-    try:
-        prompt_template = _load_prompt()
-        result = LLMClient().call_model(
-            f"{prompt_template}\n\nInput: {state['input_text']}"
+def _load_prompt(name: str) -> str:
+    return (_PROMPTS / name).read_text(encoding="utf-8").strip()
+
+
+def _node(fn):
+    """Wrap a node: time it, emit one trace line, capture fatal errors."""
+
+    @wraps(fn)
+    def wrapper(state: AgentState) -> dict:
+        start = time.perf_counter()
+        run_id = state.get("run_id")
+        try:
+            result = fn(state) or {}
+        except Exception as exc:  # noqa: BLE001 — fatal → route to handle_error
+            _log.error(
+                "node.error", node=fn.__name__, run_id=run_id, error=str(exc)
+            )
+            return {"error": str(exc)}
+        latency_ms = round((time.perf_counter() - start) * 1000, 1)
+        _log.info(
+            "node",
+            node=fn.__name__,
+            run_id=run_id,
+            latency_ms=latency_ms,
+            error=result.get("error"),
         )
-        return {**state, "output_text": result}
-    except Exception as exc:
-        return {**state, "error": str(exc)}
+        return result
+
+    return wrapper
 
 
-def handle_error(state: AgentState) -> AgentState:
-    return {**state, "status": "failed"}
+_FENCE = re.compile(r"^```(?:json|sql)?\s*|\s*```$", re.IGNORECASE)
 
 
-def finalize(state: AgentState) -> AgentState:
-    return {**state, "status": "completed"}
+def _extract_json(text: str) -> dict:
+    """Parse a JSON object from an LLM response, tolerating ``` fences/prose."""
+    cleaned = text.strip()
+    cleaned = _FENCE.sub("", cleaned).strip()
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        pass
+    # Fall back: grab the outermost {...} block.
+    first = cleaned.find("{")
+    last = cleaned.rfind("}")
+    if first != -1 and last != -1 and last > first:
+        return json.loads(cleaned[first : last + 1])
+    raise ValueError("LLM did not return valid JSON")
+
+
+# --------------------------------------------------------------------------- #
+# Nodes
+# --------------------------------------------------------------------------- #
+
+
+@_node
+def profile_dataset(state: AgentState) -> dict:
+    """Load the dataset's DuckDB table name and build a compact schema summary."""
+    from db.models import Dataset
+    from db.session import create_db_session
+
+    dataset_id = state.get("dataset_id")
+    if not dataset_id:
+        return {"error": "No dataset_id provided"}
+
+    with create_db_session() as session:
+        dataset = session.get(Dataset, dataset_id)
+        if dataset is None:
+            return {"error": f"Dataset {dataset_id} not found"}
+        table_name = dataset.table_name
+
+    schema_summary = duckdb_engine.schema_summary(table_name)
+    return {"table_name": table_name, "schema_summary": schema_summary}
+
+
+@_node
+def plan_and_generate_sql(state: AgentState) -> dict:
+    """One Gemini call → structured ``{plan, sql}``; guardrail the SQL."""
+    system = _load_prompt("plan_sql.md")
+    prompt = (
+        f"Dataset schema:\n{state.get('schema_summary', '')}\n\n"
+        f"Question: {state.get('question', '')}\n\n"
+        'Respond with ONLY a JSON object: {"plan": "...", "sql": "..."}'
+    )
+    raw = LLMClient().call_model(prompt, system=system)
+    parsed = _extract_json(raw)
+
+    plan = parsed.get("plan")
+    sql = parsed.get("sql")
+    if not isinstance(plan, str) or not isinstance(sql, str) or not sql.strip():
+        return {"error": "LLM plan/sql output failed schema validation"}
+    if not duckdb_engine.is_read_only_select(sql):
+        return {
+            "plan": plan,
+            "sql": sql,
+            "error": "Generated SQL is not a single read-only SELECT/WITH query",
+        }
+    return {"plan": plan, "sql": sql}
+
+
+@_node
+def execute_sql(state: AgentState) -> dict:
+    """Run the SQL over the full dataset in DuckDB; on error route to retry."""
+    sql = state.get("sql", "")
+    table_name = state.get("table_name")
+    try:
+        result = duckdb_engine.execute_read_only(sql, table_name)
+    except Exception as exc:  # noqa: BLE001 — recoverable via retry_sql loop
+        return {
+            "attempts": state.get("attempts", 0) + 1,
+            "last_sql_error": str(exc),
+        }
+    return {
+        "result_columns": result["columns"],
+        "result_rows": result["rows"],
+        "last_sql_error": None,
+    }
+
+
+@_node
+def retry_sql(state: AgentState) -> dict:
+    """One Gemini call to repair the SQL from the DuckDB error, then re-execute."""
+    system = _load_prompt("retry_sql.md")
+    prompt = (
+        f"Dataset schema:\n{state.get('schema_summary', '')}\n\n"
+        f"Question: {state.get('question', '')}\n\n"
+        f"Previous SQL:\n{state.get('sql', '')}\n\n"
+        f"DuckDB error:\n{state.get('last_sql_error', '')}\n\n"
+        'Respond with ONLY a JSON object: {"sql": "..."}'
+    )
+    raw = LLMClient().call_model(prompt, system=system)
+    try:
+        parsed = _extract_json(raw)
+        sql = parsed.get("sql")
+    except ValueError:
+        sql = None
+    if not isinstance(sql, str) or not sql.strip():
+        # Could not repair — keep the failing SQL; execute_sql will fail again and
+        # the bounded attempts counter will eventually route to handle_error.
+        return {"last_sql_error": state.get("last_sql_error")}
+    if not duckdb_engine.is_read_only_select(sql):
+        return {
+            "sql": sql,
+            "last_sql_error": "Repaired SQL is not a single read-only SELECT/WITH query",
+        }
+    return {"sql": sql}
+
+
+@_node
+def summarize_answer(state: AgentState) -> dict:
+    """One Gemini call → plain-English answer grounded in the result preview."""
+    system = _load_prompt("summarize.md")
+    preview = {
+        "columns": state.get("result_columns", []),
+        "rows": state.get("result_rows", []),
+    }
+    prompt = (
+        f"Question: {state.get('question', '')}\n\n"
+        f"Analysis plan: {state.get('plan', '')}\n\n"
+        f"SQL executed:\n{state.get('sql', '')}\n\n"
+        f"Query result (JSON):\n{json.dumps(preview)}\n\n"
+        "Write a concise plain-English answer. Only use numbers present in the "
+        "result above; never invent figures."
+    )
+    answer = LLMClient().call_model(prompt, system=system)
+    if not answer or not answer.strip():
+        return {"error": "LLM returned an empty answer"}
+    return {"answer": answer.strip()}
+
+
+@_node
+def finalize(state: AgentState) -> dict:
+    return {"status": "completed"}
+
+
+@_node
+def handle_error(state: AgentState) -> dict:
+    """Persist an honest 'here's what I tried' answer — never a fabricated number."""
+    parts: list[str] = [
+        "I couldn't produce a reliable answer to your question."
+    ]
+    if state.get("plan"):
+        parts.append(f"Planned approach: {state['plan']}")
+    if state.get("sql"):
+        parts.append(f"SQL I attempted: {state['sql']}")
+    if state.get("last_sql_error"):
+        parts.append(f"The query failed with: {state['last_sql_error']}")
+    elif state.get("error"):
+        parts.append(f"What went wrong: {state['error']}")
+    parts.append(
+        "No result is reported because I will not guess a number without a "
+        "successful query."
+    )
+    return {"status": "failed", "answer": "\n".join(parts)}

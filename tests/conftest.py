@@ -26,13 +26,70 @@ def _isolated_db(tmp_path, monkeypatch):
     engine.dispose()
 
 
+# Substrings that mark a transport/network block (e.g. a corporate proxy or a
+# MITM TLS interception) rather than a genuine provider/API error. Only these
+# cause a clean SKIP; any other failure is a real bug and must surface.
+_TRANSPORT_MARKERS = (
+    "certificate_verify",
+    "certificate verify",
+    "zscaler",
+    "sslerror",
+    "ssl:",
+    "ssl error",
+    "connection",
+    "failed to establish",
+    "timed out",
+    "timeout",
+    "getaddrinfo",
+    "max retries",
+    "temporary failure",
+    "name resolution",
+    "proxy",
+    "unreachable",
+    "network is unreachable",
+)
+
+# Session-wide cached reachability verdict so the probe runs at most once.
+_LLM_REACHABLE: bool | None = None
+
+
+def _probe_llm_reachable() -> bool:
+    """One tiny REAL call to the configured provider.
+
+    Returns ``False`` ONLY when the failure looks like a transport/network block
+    (so guarded real-provider tests SKIP cleanly on a network that blocks the
+    provider — e.g. a proxy returning a block page or MITM TLS error). Returns
+    ``True`` on success OR on a non-transport error, so a genuine provider/API
+    bug still surfaces through the real test instead of being masked by a skip.
+    """
+    from llm.client import LLMClient
+
+    try:
+        LLMClient().call_model("ping", system="Reply with the single word: pong")
+        return True
+    except Exception as exc:  # noqa: BLE001 — classify network-block vs real bug
+        msg = str(exc).lower()
+        return not any(marker in msg for marker in _TRANSPORT_MARKERS)
+
+
 @pytest.fixture
 def _require_llm_key():
-    """Skip if no LLM provider key is set — works for Anthropic or Gemini."""
+    """Guard real-provider tests: skip when no key is set, or when the provider
+    is blocked on this network (probed once, cached for the session)."""
+    global _LLM_REACHABLE
     from config.settings import get_settings
+
     s = get_settings()
     if not s.anthropic_api_key and not s.gemini_api_key:
         pytest.skip("No LLM key set in .env (AGENT_ANTHROPIC_API_KEY or AGENT_GEMINI_API_KEY)")
+
+    if _LLM_REACHABLE is None:
+        _LLM_REACHABLE = _probe_llm_reachable()
+    if not _LLM_REACHABLE:
+        pytest.skip(
+            "LLM provider unreachable on this network (transport/proxy block) "
+            "— skipping real-provider test; it runs where the provider is reachable"
+        )
 
 
 @pytest.fixture

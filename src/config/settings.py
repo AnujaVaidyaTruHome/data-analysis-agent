@@ -15,11 +15,20 @@ class Settings(BaseSettings):
 
     # LLM provider — auto-detected from whichever key is set if left blank
     llm_provider: str = Field(default="")   # "anthropic" | "gemini"
-    llm_model: str = Field(default="")      # uses provider default when blank
+    llm_model: str = Field(default="gemini-2.5-flash")  # cheap/fast Gemini tier
 
     # Provider keys — set exactly one
     anthropic_api_key: str = Field(default="")
     gemini_api_key: str = Field(default="")
+
+    # Analytics engine (DuckDB) + file storage
+    duckdb_path: str = Field(default="./data/analytics.duckdb")
+    upload_dir: str = Field(default="./data/uploads")
+    audit_log_path: str = Field(default="./data/audit/audit.log")
+
+    # Query execution
+    result_preview_rows: int = Field(default=50)
+    sql_max_attempts: int = Field(default=3)
 
 
 _settings: Settings | None = None

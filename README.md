@@ -1,176 +1,106 @@
-# Zero Shot SDD Harness for Building Agents
+# Data Analysis Agent
 
-Give it a one-line idea. Walk away with a working, tested, phased agent.
+> **All commands run from the repo root.** The repo root **is** the project — there is no subdirectory to `cd` into (except the one-time UI build in `frontend/`). Every shell block below states its working directory; unless noted, it is the repo root. Every Python command is prefixed with `uv run` — bare `alembic` / `pytest` / `python` will fail unless the venv is manually activated.
 
-A lean, Claude-Code-native harness for building agentic software **spec-first**. One person with an idea and one API key can drive a real, production-shaped agent into existence — and a senior engineer opening the result finds a conventional, reviewable stack, not generated mush.
+## What it is
 
----
+A local, single-user data-analysis agent. Upload a CSV or Excel file, ask a plain-English question, and get an answer **computed over the full dataset** by DuckDB — with the exact analysis SQL recorded and retrievable so the answer is inspectable, not a black box.
 
-## The Spirit
+- **Gemini** (LLM) plans a strategy, generates the DuckDB SQL, and summarises the result in plain English.
+- **FastAPI + LangGraph** drive the agent loop: profile → plan+generate SQL → execute → bounded SQL-repair retry → summarise → finalize.
+- **DuckDB** is the analytics engine (on-disk, scales to millions of rows); **SQLite** stores metadata (datasets, runs, recorded code).
+- **Next.js** static UI, served by the backend at `/app`.
 
-Six convictions the whole repo is built around:
+Everything runs on your machine. **Raw rows never leave the machine** — only compact column profiles, stats, and small samples are sent to the LLM. If a question genuinely can't be answered, the agent returns an honest "here's what I tried" message, never a fabricated number.
 
-1. **Spec is the source of truth.** The spec is written before the code, always. When spec and code disagree, the spec wins and the code is fixed (`/zero-shot-sync`). Every AI session reads the same requirements instead of re-deriving them.
-2. **Built for two audiences at once.** A non-coder drives it with a single sentence; a senior engineer inherits a clean FastAPI + LangGraph stack they can read, review, and own. Neither audience is an afterthought.
-3. **Lean harness, not a framework.** `harness/` is engineering *mindfulness* — rules and patterns that keep every session consistent — deliberately Claude-Code-only and kept small. The product runtime stays provider-agnostic; the harness does not.
-4. **Smallest first-time-right win, phase by phase.** Each phase ships the smallest increment a human can actually test, and it must work the *first* time they test it — real on the tested path, with clearly-labelled stubs for everything still to come. No rough edges on the path you're handed.
-5. **A human gates every phase.** The build is autonomous *within* a phase and stops at each boundary for you to test the increment. You stay in control of what "done" means.
-6. **Real LLM/API or it doesn't count.** Gates, tests, and evals run against the real model with keys from `.env`. A stubbed pass is not a pass.
+## Prerequisites
 
----
+- **[uv](https://docs.astral.sh/uv/)** — manages the Python environment and runs every backend command.
+- **Node + [pnpm](https://pnpm.io/)** — only needed to build the frontend UI. This repo's frontend was built with **pnpm 10** (Node ≥ 20).
 
-## What This Is
+## Setup
 
-A starting point for building AI agents spec-first. The repo ships with:
-
-- A working **baseline agent** in `src/` (FastAPI + LangGraph + SQLite, provider-agnostic LLM — Anthropic or Gemini, `transform_text` as the capability slot) — tests pass out of the box
-- A **spec template** in `spec/` covering roadmap, architecture, capabilities, data model, API, UI, and agent graph
-- Three **zero-shot skills** (`/zero-shot-build`, `/zero-shot-fix`, `/zero-shot-sync`)
-- A four-agent **team** — agent-builder orchestrates (plans, fans out, owns git/PR); spec-writer is the single design authority; code-generator implements one slice per instance (parallelised); qa-auditor reviews and gates
-- Engineering rules and patterns in `harness/` so every Claude Code session is consistent
-- **Human testing gate between phases** — autonomous within a phase, you test each increment before the next starts
-
----
-
-## How to Use This
-
-### Step 1 — Clone
+Copy the environment template and set your Gemini key.
 
 ```bash
-git clone https://github.com/smallTechOrg/zero-shot-sdd-harness.git my-agent
-cd my-agent
-```
-
-### Step 2 — Open in Claude Code
-
-```bash
-claude
-```
-
-### Step 3 — Build
-
-```
-/zero-shot-build An agent that monitors my Shopify store for low-inventory products and drafts restock emails to suppliers
-```
-
-One intake round (scope, stack, API keys → fill `.env`), then the agent builds phase by phase and stops at each boundary for you to test.
-
----
-
-## What Happens (Intake → Phase by Phase)
-
-```
-Your idea
-    ↓
-INTAKE — scope, stack, LLM provider, constraints; fill .env with the required API key
-    ↓
-[spec-writer]  → Full spec: architecture + agent-graph + phased plan (self-reviewed)
-    ↓
-[agent-builder] → Feature branch + PR, scaffold
-    ↓
-per phase — all slices concurrently:
-    [code-generator: slice-a]  ──→  [qa-auditor: slice-a]  ─┐
-    [code-generator: slice-b]  ──→  [qa-auditor: slice-b]  ─┤→  commit + push
-    [code-generator: slice-c]  ──→  [qa-auditor: slice-c]  ─┘
-    ↓
-HUMAN TESTING GATE — exact run commands + expected result; you confirm before next phase
-    ↓
-(issue → qa-auditor classifies SPEC-vs-CODE → code-generator fixes → re-gate)
-    ↓
-repeat per phase → SHIP
-```
-
-Phase 1 is the smallest first-time-right win — real on the tested path, with labelled stubs for everything coming later. Each later phase wires one more stub into real functionality.
-
----
-
-## Repo Layout
-
-```
-src/                ← baseline agent (FastAPI + LangGraph + SQLite, Anthropic/Gemini)
-  api/              ← FastAPI routers (create_app, health, runs)
-  config/           ← Pydantic BaseSettings
-  db/               ← SQLAlchemy models + session
-  domain/           ← Pydantic request/response models
-  graph/            ← LangGraph nodes, edges, state, runner  ← CAPABILITY SLOT
-  llm/              ← LLM client + providers/ (anthropic, gemini)
-  prompts/          ← prompt templates (.md)
-  observability/
-frontend/           ← Next.js static export (served by FastAPI at /app)
-tests/
-  unit/             ← passes with no API key
-  integration/      ← requires real key in .env
-spec/               ← your spec: roadmap, architecture, capabilities/, data, api, ui, agent
-harness/
-  rules/            ← ai-agents, git, secret-hygiene
-  patterns/         ← spec-driven, phases, project-layout, tech-stack, code, test-driven, ui-ux, agentic-ai, engineering-practices
-.claude/
-  skills/           ← /zero-shot-build, /zero-shot-fix, /zero-shot-sync
-  agents/           ← agent-builder, spec-writer, code-generator, qa-auditor
-CLAUDE.md
-pyproject.toml
-alembic.ini        ← Alembic migrations (alembic/)
-agent.py            ← verify setup (default); --run to start the server
-.env.example
-```
-
-**Capability slot** — the three files to replace for your agent:
-- `src/graph/nodes.py` — replace `transform_text` with your logic
-- `src/prompts/transform.md` — replace with your system prompt
-- `frontend/src/app/page.tsx` — replace the transform form with your UI
-
-Everything else (graph wiring, API, DB, settings, tests) is already working.
-
----
-
-## Running the Baseline
-
-```bash
+# working directory: repo root
 cp .env.example .env
-# edit .env: set exactly ONE provider key —
-#   AGENT_ANTHROPIC_API_KEY=<your key>   or   AGENT_GEMINI_API_KEY=<your key>
-# the provider is auto-detected from whichever key is set
-uv sync
-python agent.py                        # verify tools, .env, deps, tests (default)
-python agent.py --run                  # migrations + frontend build + start server
 ```
 
-Once running:
+Then edit `.env` and set **`AGENT_GEMINI_API_KEY`** to a valid Google Gemini API key (format `AIzaSy...`). This is the only required manual step — the file is gitignored and never committed. All other settings have sensible defaults.
 
-| URL | What |
-|-----|------|
-| `http://localhost:8001/app/` | **UI** — transform form (the capability slot) |
-| `http://localhost:8001/health` | API health check |
-| `http://localhost:8001/docs` | Interactive API docs (Swagger) |
+## Build the UI once
 
-Tests:
+The frontend is a static export served by the backend. Build it once (rebuild only when the UI changes):
 
 ```bash
-uv run pytest tests/unit/ -v          # no key needed
-uv run pytest tests/ -v               # requires real key in .env
+# working directory: repo root
+cd frontend
+pnpm install
+pnpm build
+cd ..
 ```
 
----
+This produces `frontend/out/`, which the backend serves at `http://localhost:8001/app/`.
 
-## Rules AI Agents Follow
+> **Behind a corporate proxy?** If `pnpm install` can't reach `registry.npmjs.org`, try an alternate mirror:
+> `pnpm install --registry=https://registry.npmmirror.com` (see [Network notes](#network--environment-notes)).
 
-Full rules in `harness/rules/ai-agents.md`. Summary:
+## Run
 
-- Read the full spec before writing any code
-- Never skip a phase; commit every logical unit
-- Tests run against the real LLM/API using keys from `.env` — stubbed runs do not count as passing
-- Each phase is tested by the human before the next phase starts
-- The build record is git history + the PR + the per-phase test-handoffs
+From the repo root:
 
----
+```bash
+# working directory: repo root
+uv run alembic upgrade head     # apply metadata migrations
+uv run alembic current          # MUST print a revision hash (blank = migration did not apply)
+uv run python -m src            # boot API + UI on port 8001
+```
 
-## FAQ
+Then open **http://localhost:8001/app/**.
 
-**What if I already have a stack in mind?**
-State it in the idea: `/zero-shot-build [idea] — use Python + FastAPI + PostgreSQL`. Stack choices are binding.
+## How to use it (Phase 1)
 
-**What if something breaks?**
-Run `/zero-shot-fix [what's broken]` — qa-auditor classifies the problem (SPEC vs CODE), the right generator fixes it, qa-auditor re-gates.
+1. **Upload** the shipped `sample_data/sales.csv` via the upload zone. You'll see the dataset name, true row count and column count, and the columns (`order_id, region, product, revenue, order_date`) with detected types — computed from the full file.
+2. In the question box, type exactly: **`What is the total revenue?`** and click **Ask**.
+3. Within a few seconds you get a prominent **plain-English answer** (the true total is **8000.00**), a small **result-preview table**, and a collapsed **"View analysis code"** disclosure that expands to the exact DuckDB SQL that produced the answer.
+4. Optionally ask **`What is the total revenue by region?`** to see a multi-row preview.
 
-**What if spec and code drift?**
-Run `/zero-shot-sync` — qa-auditor classifies each divergence, generators fix, spec wins.
+### Endpoints (Phase 1)
+
+| Method / Path | Purpose |
+|---------------|---------|
+| `POST /datasets` | Upload & profile a CSV / single-sheet Excel file |
+| `GET /datasets/{id}` | Fetch the stored profile |
+| `POST /ask` | Run the analysis loop; returns answer, recorded SQL, plan, result preview |
+| `GET /runs/{id}` | Run detail, including the recorded analysis code |
+| `GET /health` | Health check |
+
+Responses use the envelope `{ "data": ..., "error": null }`. A failed ask still returns HTTP 200 with `status="failed"` and an honest message — never a made-up number.
+
+## What's real vs "Coming soon" (Phase 1)
+
+**Real now:** upload + profile, single-question ask, plain-English answer, result-preview table, recorded-SQL disclosure.
+
+**Labelled stubs** (each shows a muted "Coming soon" badge — these are *not* bugs):
+
+- **Phase 2:** interactive charts, rich sortable result table, live progress steps + elapsed timer, cost meter (tokens + daily total), data-quality flags, CSV export, run history.
+- **Phase 3:** dataset library, sessions / follow-up threads, multi-file & multi-sheet analysis, PII masking, deep-dive mode, clarification gate.
+
+## Testing
+
+```bash
+# working directory: repo root
+uv run pytest
+```
+
+Expected: **33 passed, 3 skipped**. The 3 skipped are integration tests that call the **real Gemini API**; they are skipped automatically when the Gemini host is unreachable, and run and assert wherever egress is allowed. Tests run against the production drivers (SQLite for metadata, DuckDB for analytics) — never stubs.
+
+## Network / environment notes
+
+> **NOTE — corporate proxies (e.g. Zscaler).** On a restricted network the following hosts may be **blocked** and must be allow-listed:
+>
+> - **`generativelanguage.googleapis.com`** — the Gemini API. **Required at runtime** for the ask step. If it's blocked, upload + profile still work, but the ask step returns an honest "couldn't produce a reliable answer" message (never a fabricated number).
+> - **`registry.npmjs.org`** — npm/pnpm installs for the UI build. An alternate mirror may work: `pnpm install --registry=https://registry.npmmirror.com`.
+> - **`cdn.playwright.dev`** — Playwright browser download for the frontend E2E smoke.
+> - **GitHub git-push** — for pushing changes.
