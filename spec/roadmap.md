@@ -122,7 +122,7 @@ Getting an answer out of a spreadsheet today means either learning SQL/pandas, w
 ---
 
 > **Assumed (flag for confirmation):**
-> - **Assumed:** Three phases total (one foundation + two requirements phases), grouping the nine capabilities as Phase 1 = 2, Phase 2 = 3, Phase 3 = 4 — because a single primary-journey win (upload→ask→answer) is the smallest first-time-right slice and the rest layer on as trust, then durability/privacy/depth.
+> - **Assumed:** Three phases total (one foundation + two requirements phases), grouping the ten capabilities as Phase 1 = 2, Phase 2 = 3, Phase 3 = 5 — because a single primary-journey win (upload→ask→answer) is the smallest first-time-right slice and the rest layer on as trust, then durability/privacy/depth.
 > - **Assumed:** A small human-readable `sample_data/sales.csv` and a 500k-row ground-truth fixture ship with Phase 1 for testing (columns `order_id, region, product, revenue, order_date`), since the gate needs a full-data total that is observably different from any sample.
 > - **Assumed:** Conversational memory (multi-turn follow-ups) is a Phase-3 capability, not Phase 1 — the smallest first-time-right win is single-turn upload→ask→answer, and follow-ups require session persistence + the checkpointer. This is the deliberate deferral called out in [agent.md](agent.md) `## Memory & Context`.
 > - **Assumed:** The Phase-1 Playwright smoke uses `npx wait-on` (or an equivalent readiness poll) to wait for `:8001/app/` before running; if the harness prefers a bundled wait helper, swap it in without changing the gate's intent.

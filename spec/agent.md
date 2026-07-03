@@ -53,11 +53,14 @@ class AgentState(TypedDict, total=False):
     # Identity
     run_id: str                     # set by runner at init
     dataset_id: str                 # input: which dataset to query
+    dataset_ids: list               # Phase 3: all datasets in scope (multi-file JOIN)
+    table_names: list               # Phase 3: resolved DuckDB tables for dataset_ids
     session_id: str | None          # Phase 3: session grouping
 
     # Input
     question: str                   # input: the user's plain-English question
     deep_dive: bool                 # Phase 3: multi-angle mode
+    skip_clarify: bool              # Phase 3: bypass the clarify gate on resume
 
     # Pipeline data (populated progressively by nodes)
     table_name: str                 # profile_dataset: DuckDB table for this dataset
@@ -239,33 +242,47 @@ from graph.nodes import (
     profile_dataset, plan_and_generate_sql, execute_sql,
     retry_sql, summarize_answer, finalize, handle_error,
 )
+from graph.mask_pii import mask_pii          # P3
+from graph.clarify import clarify_gate       # P3
+from graph.deep_dive import deep_dive        # P3
 from graph.edges import (
-    after_profile, after_plan, after_execute, after_summarize,
+    after_profile, after_mask, after_plan, after_clarify,
+    after_execute, after_summarize,
 )
+from graph.checkpoint import get_checkpointer  # P3
 
 def _build_graph():
     g = StateGraph(AgentState)
     g.add_node("profile_dataset", profile_dataset)
+    g.add_node("mask_pii", mask_pii)                    # P3
     g.add_node("plan_and_generate_sql", plan_and_generate_sql)
+    g.add_node("clarify_gate", clarify_gate)           # P3
     g.add_node("execute_sql", execute_sql)
     g.add_node("retry_sql", retry_sql)
     g.add_node("summarize_answer", summarize_answer)
+    g.add_node("deep_dive", deep_dive)                 # P3
     g.add_node("finalize", finalize)
     g.add_node("handle_error", handle_error)
 
     g.set_entry_point("profile_dataset")
     g.add_conditional_edges("profile_dataset", after_profile,
+        {"mask_pii": "mask_pii", "handle_error": "handle_error"})
+    g.add_conditional_edges("mask_pii", after_mask,
         {"plan_and_generate_sql": "plan_and_generate_sql", "handle_error": "handle_error"})
     g.add_conditional_edges("plan_and_generate_sql", after_plan,
-        {"execute_sql": "execute_sql", "handle_error": "handle_error"})
+        {"clarify_gate": "clarify_gate", "handle_error": "handle_error"})
+    g.add_conditional_edges("clarify_gate", after_clarify,
+        {"execute_sql": "execute_sql", "end": END, "handle_error": "handle_error"})
     g.add_conditional_edges("execute_sql", after_execute,
         {"summarize_answer": "summarize_answer", "retry_sql": "retry_sql", "handle_error": "handle_error"})
     g.add_edge("retry_sql", "execute_sql")
     g.add_conditional_edges("summarize_answer", after_summarize,
-        {"finalize": "finalize", "handle_error": "handle_error"})
+        {"finalize": "finalize", "deep_dive": "deep_dive", "handle_error": "handle_error"})
+    g.add_edge("deep_dive", "finalize")
     g.add_edge("finalize", END)
     g.add_edge("handle_error", END)
-    return g.compile()
+    # Compiled WITH the SqliteSaver so per-run state survives a process restart (P3).
+    return g.compile(checkpointer=get_checkpointer())
 
 agentic_ai = _build_graph()
 ```
