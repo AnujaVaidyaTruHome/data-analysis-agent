@@ -54,6 +54,92 @@ export interface AskResponse {
   tokens_out?: number | null
   cost_usd?: number | null
   duration_ms?: number | null
+  // Phase 3
+  session_id?: string | null
+  assumptions?: string[] | null
+  needs_clarification?: boolean | null
+  clarification?: { question?: string | null; why?: string | null } | null
+  clarify_question?: string | null
+  why?: string | null
+  question?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 types: sessions, library, PII.
+// ---------------------------------------------------------------------------
+
+export interface SessionSummary {
+  session_id: string
+  title?: string | null
+  created_at?: string | null
+  last_active_at?: string | null
+}
+
+export interface SessionMessage {
+  role: 'user' | 'assistant'
+  content: string
+  run_id?: string | null
+  created_at?: string | null
+}
+
+export interface SessionDetail extends SessionSummary {
+  messages: SessionMessage[]
+  dataset_ids?: string[]
+}
+
+export interface LibraryItem {
+  dataset_id: string
+  name: string
+  source_type?: string | null // 'upload' | 'derived'
+  row_count?: number | null
+  column_count?: number | null
+  created_at?: string | null
+  parent_dataset_id?: string | null
+  workbook_id?: string | null
+  sheet_name?: string | null
+}
+
+// Matches the persisted backend shape from `src/api/pii.py` / `analytics.pii`:
+// {name, pii_type, detected, masked, confidence, overridden}.
+export interface PiiColumn {
+  name: string
+  pii_type?: string | null
+  detected?: boolean
+  masked: boolean
+  confidence?: number | null
+  overridden?: boolean
+  sample?: string | null
+}
+
+export interface PiiReport {
+  columns: PiiColumn[]
+}
+
+/** Options that ride along on an ask (session, multi-dataset scope, deep-dive). */
+export interface AskOptions {
+  sessionId?: string | null
+  datasetIds?: string[]
+  deepDive?: boolean
+}
+
+/**
+ * Normalise the many shapes a paused/clarification response can take into a
+ * single `{ question, why }` or `null` (no clarification needed).
+ */
+export function clarificationOf(
+  res: AskResponse | null | undefined,
+): { question: string; why: string | null } | null {
+  if (!res) return null
+  const paused =
+    res.needs_clarification === true ||
+    res.status === 'needs_clarification' ||
+    res.status === 'paused' ||
+    res.status === 'clarify'
+  const question =
+    res.clarification?.question ?? res.clarify_question ?? (paused ? res.question ?? res.answer : null)
+  if (!paused && !res.clarification && !res.clarify_question) return null
+  if (!question) return null
+  return { question, why: res.clarification?.why ?? res.why ?? null }
 }
 
 /** One row in the run-history list (`GET /runs`). */
@@ -170,19 +256,26 @@ export async function uploadDataset(file: File, name?: string): Promise<Dataset>
   return unwrap<Dataset>(body, res.status, res.ok)
 }
 
-export async function askQuestion(datasetId: string, question: string): Promise<AskResponse> {
-  let res: Response
-  try {
-    res = await fetch('/ask', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dataset_id: datasetId, question }),
-    })
-  } catch {
-    throw new ApiError('Network error — is the server running?')
-  }
-  const body = await parseJson(res)
-  return unwrap<AskResponse>(body, res.status, res.ok)
+/** Re-fetch a dataset profile by id (`GET /datasets/{id}`). 404 → ApiError code NOT_FOUND. */
+export function getDataset(id: string): Promise<Dataset> {
+  return getJson<Dataset>(`/datasets/${enc(id)}`)
+}
+
+export async function askQuestion(
+  datasetId: string,
+  question: string,
+  opts: AskOptions = {},
+): Promise<AskResponse> {
+  const payload: Record<string, unknown> = { dataset_id: datasetId, question }
+  if (opts.sessionId) payload.session_id = opts.sessionId
+  if (opts.datasetIds && opts.datasetIds.length) payload.dataset_ids = opts.datasetIds
+  if (opts.deepDive) payload.deep_dive = true
+  return postJson<AskResponse>('/ask', payload)
+}
+
+/** Resume a paused (clarification) run with the user's answer. */
+export function clarifyAsk(runId: string, answer: string): Promise<AskResponse> {
+  return postJson<AskResponse>('/ask/clarify', { run_id: runId, answer })
 }
 
 async function getJson<T>(path: string): Promise<T> {
@@ -194,6 +287,104 @@ async function getJson<T>(path: string): Promise<T> {
   }
   const body = await parseJson(res)
   return unwrap<T>(body, res.status, res.ok)
+}
+
+async function sendJson<T>(path: string, method: string, payload: unknown): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload ?? {}),
+    })
+  } catch {
+    throw new ApiError('Network error — is the server running?')
+  }
+  const body = await parseJson(res)
+  return unwrap<T>(body, res.status, res.ok)
+}
+
+function postJson<T>(path: string, payload: unknown): Promise<T> {
+  return sendJson<T>(path, 'POST', payload)
+}
+
+function putJson<T>(path: string, payload: unknown): Promise<T> {
+  return sendJson<T>(path, 'PUT', payload)
+}
+
+const enc = encodeURIComponent
+
+// --- Sessions ---------------------------------------------------------------
+
+function normSession<T extends { session_id?: string; id?: string }>(
+  s: T,
+): T & { session_id: string } {
+  return { ...s, session_id: (s.session_id ?? s.id) as string }
+}
+
+export function createSession(title?: string): Promise<SessionSummary> {
+  return postJson<SessionSummary>('/sessions', title && title.trim() ? { title: title.trim() } : {}).then(
+    normSession,
+  )
+}
+
+export function listSessions(): Promise<SessionSummary[]> {
+  return getJson<SessionSummary[]>('/sessions').then(rs => (rs ?? []).map(normSession))
+}
+
+export function getSession(id: string): Promise<SessionDetail> {
+  return getJson<SessionDetail>(`/sessions/${enc(id)}`).then(s => ({
+    ...normSession(s),
+    messages: s.messages ?? [],
+  }))
+}
+
+// --- Library ----------------------------------------------------------------
+
+export function listLibrary(): Promise<LibraryItem[]> {
+  return getJson<Array<LibraryItem & { id?: string }>>('/library').then(items =>
+    (items ?? []).map(it => ({ ...it, dataset_id: it.dataset_id ?? (it.id as string) })),
+  )
+}
+
+export function attachToSession(datasetId: string, sessionId: string): Promise<unknown> {
+  return postJson<unknown>(`/library/${enc(datasetId)}/attach`, { session_id: sessionId })
+}
+
+export async function deleteDataset(id: string): Promise<void> {
+  let res: Response
+  try {
+    res = await fetch(`/datasets/${enc(id)}`, { method: 'DELETE' })
+  } catch {
+    throw new ApiError('Network error — is the server running?')
+  }
+  if (!res.ok) {
+    const body = await parseJson(res)
+    const { message, code } = extractErrorMessage(body, res.status)
+    throw new ApiError(message, code)
+  }
+}
+
+// --- PII ---------------------------------------------------------------------
+
+export function getPii(datasetId: string): Promise<PiiReport> {
+  return getJson<PiiReport>(`/datasets/${enc(datasetId)}/pii`).then(r => ({
+    columns: r?.columns ?? [],
+  }))
+}
+
+/**
+ * Apply mask/unmask overrides. The backend `PUT /datasets/{id}/pii` expects
+ * `overrides: dict[str, bool]` (True = force masked, False = unmask), so we send
+ * booleans keyed by column name.
+ */
+export function updatePii(
+  datasetId: string,
+  overrides: Record<string, boolean>,
+): Promise<PiiReport> {
+  return putJson<PiiReport>(`/datasets/${enc(datasetId)}/pii`, { overrides }).then(r => ({
+    columns: r?.columns ?? [],
+  }))
 }
 
 /** Run history, newest first. */
@@ -222,7 +413,10 @@ export function exportCsvUrl(runId: string): string {
 }
 
 /** SSE URL for the live-progress ask stream. */
-export function askStreamUrl(datasetId: string, question: string): string {
+export function askStreamUrl(datasetId: string, question: string, opts: AskOptions = {}): string {
   const params = new URLSearchParams({ dataset_id: datasetId, question })
+  if (opts.sessionId) params.set('session_id', opts.sessionId)
+  if (opts.deepDive) params.set('deep_dive', 'true')
+  if (opts.datasetIds) opts.datasetIds.forEach(id => params.append('dataset_ids', id))
   return `/ask/stream?${params.toString()}`
 }

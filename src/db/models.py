@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Float, Integer, Text, TIMESTAMP
+from sqlalchemy import Float, ForeignKey, Integer, Text, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -39,6 +39,9 @@ class RunRow(Base):
     tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
     cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True, default=0)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Phase 3 session + assumptions columns (all nullable)
+    session_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    assumptions_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, default=_now
     )
@@ -62,6 +65,41 @@ class Dataset(Base):
     columns_json: Mapped[str] = mapped_column(Text, nullable=False)
     # Phase 2 quality profiling (nullable)
     quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Phase 3 PII, workbook grouping, session attach, derived lineage (all nullable)
+    pii_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    workbook_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    session_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_dataset_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, default=_now
+    )
+
+
+class Session(Base):
+    __tablename__ = "sessions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, default=_now
+    )
+    last_active_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=False, default=_now, onupdate=_now
+    )
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=_uuid)
+    session_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("sessions.id"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    run_id: Mapped[str | None] = mapped_column(
+        Text, ForeignKey("runs.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, default=_now
     )

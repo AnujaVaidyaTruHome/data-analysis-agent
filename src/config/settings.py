@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     result_preview_rows: int = Field(default=50)
     sql_max_attempts: int = Field(default=3)
 
+    # Phase 3 — sessions / memory / checkpointing
+    history_turns: int = Field(default=6)  # prior turns compacted into history_context
+    checkpoint_path: str = Field(default="./data/checkpoints.sqlite")
+
 
 _settings: Settings | None = None
 

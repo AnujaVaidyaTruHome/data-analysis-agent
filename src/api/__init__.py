@@ -14,7 +14,7 @@ async def _lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     app = FastAPI(title="Agent", version="0.1.0", lifespan=_lifespan)
-    from api import health, datasets, ask, runs, cost, quality, derive
+    from api import health, datasets, ask, runs, cost, quality, derive, library
     app.include_router(health.router)
     app.include_router(datasets.router)
     app.include_router(ask.router)
@@ -22,6 +22,16 @@ def create_app() -> FastAPI:
     app.include_router(cost.router)
     app.include_router(quality.router)
     app.include_router(derive.router)
+    app.include_router(library.router)
+
+    # Phase 3 — privacy-and-uncertainty slice: PII report/override + clarify resume.
+    from api import pii as pii_api, clarify as clarify_api
+    app.include_router(pii_api.router)
+    app.include_router(clarify_api.router)
+
+    # Phase 3 — sessions-memory slice: multi-turn sessions + turn history.
+    from api import sessions as sessions_api
+    app.include_router(sessions_api.router)
 
     # `ask_stream` (GET /ask/stream SSE) is built by a concurrent Phase-2 slice.
     # Register it when present; during isolated builds it may not yet exist.

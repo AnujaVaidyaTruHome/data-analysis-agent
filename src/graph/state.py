@@ -10,12 +10,15 @@ class AgentState(TypedDict, total=False):
 
     # Identity
     run_id: str                       # set by runner at init
-    dataset_id: str                   # input: which dataset to query
+    dataset_id: str                   # input: primary dataset to query
+    dataset_ids: list                 # Phase 3: all datasets in scope (multi-file JOIN)
+    table_names: list                 # Phase 3: resolved DuckDB tables for dataset_ids
     session_id: str | None            # Phase 3: session grouping
 
     # Input
     question: str                     # input: the user's plain-English question
     deep_dive: bool                   # Phase 3: multi-angle mode
+    skip_clarify: bool                # Phase 3: bypass the clarify gate on resume
 
     # Pipeline data (populated progressively by nodes)
     table_name: str                   # profile_dataset: DuckDB table for this dataset

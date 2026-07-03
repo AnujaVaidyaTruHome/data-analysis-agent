@@ -308,6 +308,15 @@ def create_table_as(table_name: str, sql: str) -> dict:
     return profile
 
 
+def drop_table(table_name: str) -> None:
+    """Drop a DuckDB table if it exists (internal lifecycle op, not user SQL).
+
+    Used by dataset deletion. Never raises for a missing table.
+    """
+    conn = _connection()
+    conn.execute(f"DROP TABLE IF EXISTS {_quote_ident(table_name)}")
+
+
 def schema_summary(table_name: str, sample_rows: int = 5) -> str:
     """Compact human/LLM-readable summary: table, row count, columns, samples."""
     conn = _connection()
@@ -331,3 +340,19 @@ def schema_summary(table_name: str, sample_rows: int = 5) -> str:
             cells = ", ".join(f"{k}={v}" for k, v in sample.items())
             lines.append(f"  {cells}")
     return "\n".join(lines)
+
+
+def multi_table_schema_summary(
+    table_names: list[str], sample_rows: int = 5
+) -> str:
+    """Combined schema summary across several DuckDB tables for the planner.
+
+    Concatenates each table's :func:`schema_summary` so the LLM sees the columns,
+    types, stats and samples of EVERY selected table and can generate correct
+    JOIN/UNION SQL. Preserves the single-table behaviour when given one table.
+    """
+    if not table_names:
+        return ""
+    blocks = [schema_summary(name, sample_rows) for name in table_names]
+    header = f"{len(table_names)} tables available for JOIN/comparison:\n"
+    return header + "\n\n".join(blocks)

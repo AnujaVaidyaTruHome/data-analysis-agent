@@ -38,14 +38,30 @@ def _append_audit(run_id: str, dataset_id: str, question: str, status: str) -> N
         _log.warning("audit.write_failed", run_id=run_id, error=str(exc))
 
 
-def run_agent(dataset_id: str, question: str) -> str:
-    """Run the analysis graph for one question and return the persisted run_id."""
+def run_agent_turn(
+    dataset_id: str,
+    question: str,
+    *,
+    session_id: str | None = None,
+    dataset_ids: list[str] | None = None,
+    deep_dive: bool = False,
+    history_context: str | None = None,
+    skip_clarify: bool = False,
+) -> tuple[str, dict]:
+    """Run one analysis turn; return ``(run_id, final_state)``.
+
+    Phase 3: threads ``session_id`` / ``dataset_ids`` (multi-file JOIN) /
+    ``deep_dive`` / ``history_context`` into the graph and persists the P3 run
+    fields (session_id, assumptions). A paused clarification run is persisted
+    with ``status="paused"`` and its ``needs_clarification`` payload.
+    """
     init_db()
 
     with create_db_session() as session:
         run = RunRow(
             status="pending",
             dataset_id=dataset_id,
+            session_id=session_id,
             question=question,
             attempts=0,
         )
@@ -59,13 +75,22 @@ def run_agent(dataset_id: str, question: str) -> str:
     initial: AgentState = {
         "run_id": run_id,
         "dataset_id": dataset_id,
+        "dataset_ids": list(dataset_ids) if dataset_ids else [],
+        "session_id": session_id,
         "question": question,
+        "deep_dive": bool(deep_dive),
+        "history_context": history_context or "",
+        "skip_clarify": bool(skip_clarify),
         "attempts": 0,
         "error": None,
     }
-    final = agentic_ai.invoke(initial)
+    config = {"configurable": {"thread_id": run_id}}
+    final = agentic_ai.invoke(initial, config=config)
 
-    status = final.get("status") or ("failed" if final.get("error") else "completed")
+    if final.get("needs_clarification"):
+        status = "paused"
+    else:
+        status = final.get("status") or ("failed" if final.get("error") else "completed")
     result_json = json.dumps(
         {
             "columns": final.get("result_columns") or [],
@@ -79,17 +104,23 @@ def run_agent(dataset_id: str, question: str) -> str:
     cost_usd = usd_for(tokens_in, tokens_out, get_settings().llm_model)
     chart_spec = final.get("chart_spec")
     chart_spec_json = json.dumps(chart_spec) if chart_spec else None
+    assumptions = final.get("assumptions") or []
+    assumptions_json = json.dumps(assumptions) if assumptions else None
+    needs_clarification = final.get("needs_clarification")
 
     with create_db_session() as session:
         run = session.get(RunRow, run_id)
         run.plan = final.get("plan")
         run.sql = final.get("sql")
-        run.answer = final.get("answer")
+        run.answer = final.get("answer") or (
+            needs_clarification.get("question") if needs_clarification else None
+        )
         run.result_json = result_json
         run.attempts = final.get("attempts", 0)
         run.status = status
         run.error_message = final.get("error")
         run.chart_spec_json = chart_spec_json
+        run.assumptions_json = assumptions_json
         run.tokens_in = tokens_in
         run.tokens_out = tokens_out
         run.cost_usd = cost_usd
@@ -111,5 +142,28 @@ def run_agent(dataset_id: str, question: str) -> str:
         tokens_out=tokens_out,
         cost_usd=cost_usd,
         latency_ms=duration_ms,
+    )
+    return run_id, final
+
+
+def run_agent(
+    dataset_id: str,
+    question: str,
+    *,
+    session_id: str | None = None,
+    dataset_ids: list[str] | None = None,
+    deep_dive: bool = False,
+    history_context: str | None = None,
+    skip_clarify: bool = False,
+) -> str:
+    """Back-compat wrapper: run one turn and return only the persisted run_id."""
+    run_id, _ = run_agent_turn(
+        dataset_id,
+        question,
+        session_id=session_id,
+        dataset_ids=dataset_ids,
+        deep_dive=deep_dive,
+        history_context=history_context,
+        skip_clarify=skip_clarify,
     )
     return run_id

@@ -31,8 +31,9 @@ export function DatasetCard({ dataset }: { dataset: Dataset }) {
       </div>
 
       {dataset.extra_sheets_present && (
-        <p className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 ring-1 ring-inset ring-amber-200">
-          Only the first sheet is loaded — multi-sheet support is coming soon.
+        <p className="mt-3 rounded-md bg-sky-50 px-3 py-2 text-xs text-sky-700 ring-1 ring-inset ring-sky-200">
+          This workbook has multiple sheets — each sheet is ingested as its own dataset in your
+          library.
         </p>
       )}
 

@@ -9,7 +9,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from sqlalchemy.orm import Session
 
-from analytics import duckdb_engine
+from analytics import duckdb_engine, workbook
 from api._common import api_error, ok
 from config.settings import get_settings
 from db.models import Dataset
@@ -49,6 +49,42 @@ async def create_dataset(
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / file.filename
     dest.write_bytes(content)
+
+    # Multi-sheet Excel workbook → one dataset per sheet, grouped by workbook_id.
+    try:
+        multi_sheet = workbook.is_multi_sheet_workbook(str(dest))
+    except Exception:  # noqa: BLE001 — unreadable workbook falls to single path
+        multi_sheet = False
+
+    if multi_sheet:
+        try:
+            created = workbook.ingest_workbook(
+                str(dest),
+                session=session,
+                duckdb_path=settings.duckdb_path,
+                name=name,
+                upload_path=str(dest),
+                original_filename=file.filename,
+            )
+        except ValueError as exc:
+            raise api_error("UNPARSEABLE", str(exc), 422)
+
+        primary, primary_profile = created[0]
+        payload = _profile_payload(
+            primary, primary_profile.get("sample_rows", []), True
+        )
+        payload["workbook_id"] = primary.workbook_id
+        payload["datasets"] = [
+            {
+                "dataset_id": ds.id,
+                "name": ds.name,
+                "row_count": ds.row_count,
+                "column_count": ds.column_count,
+                "workbook_id": ds.workbook_id,
+            }
+            for ds, _ in created
+        ]
+        return ok(payload)
 
     table_name = duckdb_engine.table_name_for(dataset_id)
     try:

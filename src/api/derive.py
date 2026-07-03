@@ -70,6 +70,7 @@ def derive_dataset(
         table_name=table_name,
         duckdb_path=settings.duckdb_path,
         upload_path=None,
+        parent_dataset_id=dataset_id,
         row_count=profile["row_count"],
         column_count=profile["column_count"],
         columns_json=json.dumps(profile["columns"]),

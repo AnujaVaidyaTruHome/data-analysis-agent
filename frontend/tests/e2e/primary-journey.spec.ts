@@ -14,15 +14,14 @@ function salesCsvPath(): string {
 test('primary journey: upload a dataset, ask a question, read the answer + SQL', async ({
   page,
 }) => {
-  // 1 · The console loads and is more than a blank page: the upload zone and at
-  //     least one labelled "Coming soon" stub are visible (proves stubs render).
+  // 1 · The console loads and is more than a blank page: the upload zone is
+  //     visible. (Phase 3: every former "Coming soon" stub is now a real
+  //     feature — no placeholders remain.)
   await page.goto('/app/')
 
   await expect(page.getByRole('heading', { name: 'Analysis Console' })).toBeVisible()
   await expect(page.getByTestId('upload-button')).toBeVisible()
-  const stubs = page.getByTestId('coming-soon-stub')
-  await expect(stubs.first()).toBeVisible()
-  await expect(page.getByText('Coming soon').first()).toBeVisible()
+  await expect(page.getByTestId('coming-soon-stub')).toHaveCount(0)
 
   // 2 · Upload the sample CSV and confirm the dataset card profiles it.
   await page.locator('input[type="file"]').setInputFiles(salesCsvPath())

@@ -116,30 +116,73 @@ def _extract_json(text: str) -> dict:
 
 @_node
 def profile_dataset(state: AgentState) -> dict:
-    """Load the dataset's DuckDB table name and build a compact schema summary."""
+    """Resolve DuckDB table(s) for the dataset(s) in scope and build the summary.
+
+    Supports one dataset (Phase 1/2) or several (Phase 3 multi-file JOIN). The
+    primary ``table_name`` is the first in scope; ``table_names`` lists all.
+    """
     from db.models import Dataset
     from db.session import create_db_session
 
-    dataset_id = state.get("dataset_id")
-    if not dataset_id:
+    # dataset_ids (P3) supersedes/extends the single dataset_id; keep them ordered
+    # and de-duplicated, primary first.
+    ids: list[str] = []
+    for candidate in [state.get("dataset_id")] + list(state.get("dataset_ids") or []):
+        if candidate and candidate not in ids:
+            ids.append(candidate)
+    if not ids:
         return {"error": "No dataset_id provided"}
 
+    table_names: list[str] = []
     with create_db_session() as session:
-        dataset = session.get(Dataset, dataset_id)
-        if dataset is None:
-            return {"error": f"Dataset {dataset_id} not found"}
-        table_name = dataset.table_name
+        for ds_id in ids:
+            dataset = session.get(Dataset, ds_id)
+            if dataset is None:
+                return {"error": f"Dataset {ds_id} not found"}
+            table_names.append(dataset.table_name)
 
-    schema_summary = duckdb_engine.schema_summary(table_name)
-    return {"table_name": table_name, "schema_summary": schema_summary}
+    # schema_summary is built on the PRIMARY table so mask_pii can redact it; the
+    # planner rebuilds a multi-table summary when more than one table is in scope.
+    schema_summary = duckdb_engine.schema_summary(table_names[0])
+    return {
+        "table_name": table_names[0],
+        "table_names": table_names,
+        "schema_summary": schema_summary,
+    }
 
 
 @_node
 def plan_and_generate_sql(state: AgentState) -> dict:
     """One Gemini call → structured ``{plan, sql}``; guardrail the SQL."""
     system = _load_prompt("plan_sql.md")
+
+    # Multi-file scope: rebuild the schema so the LLM can JOIN across tables.
+    # The rebuilt summary MUST be PII-masked per-table (the single-table summary
+    # was already masked by the mask_pii boundary node) so a JOIN never leaks raw
+    # PII sample values into the prompt.
+    table_names = state.get("table_names") or []
+    if len(table_names) > 1:
+        # Reconstruct the ordered dataset_id -> table_name scope exactly as
+        # profile_dataset built it, so each table is masked with its own pii_json.
+        ids: list[str] = []
+        for candidate in [state.get("dataset_id")] + list(state.get("dataset_ids") or []):
+            if candidate and candidate not in ids:
+                ids.append(candidate)
+        from graph.mask_pii import masked_multi_table_summary
+
+        scope = list(zip(ids, table_names))
+        schema = masked_multi_table_summary(scope)
+    else:
+        schema = state.get("schema_summary", "")
+
+    # Prepend compacted prior-turn context so follow-ups ("break that down by
+    # month") resolve against earlier turns.
+    history = (state.get("history_context") or "").strip()
+    history_block = f"{history}\n\n" if history else ""
+
     prompt = (
-        f"Dataset schema:\n{state.get('schema_summary', '')}\n\n"
+        f"{history_block}"
+        f"Dataset schema:\n{schema}\n\n"
         f"Question: {state.get('question', '')}\n\n"
         'Respond with ONLY a JSON object: {"plan": "...", "sql": "..."}'
     )
