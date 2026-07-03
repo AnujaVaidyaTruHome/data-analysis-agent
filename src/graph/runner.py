@@ -12,6 +12,7 @@ from db.models import RunRow
 from db.session import create_db_session, init_db
 from graph.agent import agentic_ai
 from graph.state import AgentState
+from observability.cost import record_daily_cost, usd_for
 from observability.events import get_logger
 
 _log = get_logger("runner")
@@ -71,6 +72,13 @@ def run_agent(dataset_id: str, question: str) -> str:
             "rows": final.get("result_rows") or [],
         }
     )
+    duration_ms = round((time.perf_counter() - start) * 1000)
+
+    tokens_in = int(final.get("tokens_in", 0) or 0)
+    tokens_out = int(final.get("tokens_out", 0) or 0)
+    cost_usd = usd_for(tokens_in, tokens_out, get_settings().llm_model)
+    chart_spec = final.get("chart_spec")
+    chart_spec_json = json.dumps(chart_spec) if chart_spec else None
 
     with create_db_session() as session:
         run = session.get(RunRow, run_id)
@@ -81,6 +89,17 @@ def run_agent(dataset_id: str, question: str) -> str:
         run.attempts = final.get("attempts", 0)
         run.status = status
         run.error_message = final.get("error")
+        run.chart_spec_json = chart_spec_json
+        run.tokens_in = tokens_in
+        run.tokens_out = tokens_out
+        run.cost_usd = cost_usd
+        run.duration_ms = duration_ms
+        record_daily_cost(
+            session,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            cost_usd=cost_usd,
+        )
 
     _append_audit(run_id, dataset_id, question, status)
     _log.info(
@@ -88,6 +107,9 @@ def run_agent(dataset_id: str, question: str) -> str:
         run_id=run_id,
         status=status,
         attempts=final.get("attempts", 0),
-        latency_ms=round((time.perf_counter() - start) * 1000, 1),
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+        cost_usd=cost_usd,
+        latency_ms=duration_ms,
     )
     return run_id

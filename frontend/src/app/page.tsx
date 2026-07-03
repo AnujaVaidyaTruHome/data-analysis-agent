@@ -1,12 +1,42 @@
 'use client'
 
-import { useState } from 'react'
-import { askQuestion, uploadDataset, type AskResponse, type Dataset } from './lib/api'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  askQuestion,
+  askStreamUrl,
+  getDailyCost,
+  getQuality,
+  listRuns,
+  uploadDataset,
+  type AskResponse,
+  type DailyCost,
+  type Dataset,
+  type QualityReport,
+  type RunSummary,
+} from './lib/api'
 import { UploadZone } from './components/UploadZone'
 import { DatasetCard } from './components/DatasetCard'
 import { QuestionBox } from './components/QuestionBox'
 import { AnswerPanel } from './components/AnswerPanel'
 import { ComingSoonSidebar } from './components/ComingSoon'
+import { Progress, type ProgressState } from './components/Progress'
+import { CostMeter } from './components/CostMeter'
+import { QualityPanel } from './components/QualityPanel'
+import { RunHistory } from './components/RunHistory'
+
+const IDLE_PROGRESS: ProgressState = {
+  active: false,
+  steps: [],
+  startedAt: null,
+  finishedAt: null,
+}
+
+/** Does a parsed SSE payload look like the terminal answer (vs. a step)? */
+function isFinalPayload(obj: Record<string, unknown>): boolean {
+  return (
+    'answer' in obj || 'run_id' in obj || 'result' in obj || obj.type === 'result' || obj.type === 'done'
+  )
+}
 
 export default function Home() {
   const [dataset, setDataset] = useState<Dataset | null>(null)
@@ -17,15 +47,55 @@ export default function Home() {
   const [asking, setAsking] = useState(false)
   const [askError, setAskError] = useState<string | null>(null)
 
+  const [progress, setProgress] = useState<ProgressState>(IDLE_PROGRESS)
+  const [daily, setDaily] = useState<DailyCost | null>(null)
+  const [quality, setQuality] = useState<QualityReport | null>(null)
+  const [qualityLoading, setQualityLoading] = useState(false)
+  const [runs, setRuns] = useState<RunSummary[]>([])
+
+  const esRef = useRef<EventSource | null>(null)
+
+  const refreshDaily = useCallback(async () => {
+    try {
+      setDaily(await getDailyCost())
+    } catch {
+      /* non-fatal: cost meter simply shows dashes */
+    }
+  }, [])
+
+  const refreshRuns = useCallback(async () => {
+    try {
+      setRuns(await listRuns())
+    } catch {
+      /* non-fatal: history simply stays as-is */
+    }
+  }, [])
+
+  // Load daily cost + run history on first render (they persist server-side).
+  useEffect(() => {
+    refreshDaily()
+    refreshRuns()
+  }, [refreshDaily, refreshRuns])
+
+  // Clean up any open stream on unmount.
+  useEffect(() => () => esRef.current?.close(), [])
+
   async function handleUpload(file: File) {
     setUploading(true)
     setUploadError(null)
+    setQuality(null)
     try {
       const ds = await uploadDataset(file)
       setDataset(ds)
-      // A new dataset resets the analysis area.
       setAnswer(null)
       setAskError(null)
+      setProgress(IDLE_PROGRESS)
+      // Fetch data-quality flags for the new dataset (non-blocking).
+      setQualityLoading(true)
+      getQuality(ds.dataset_id)
+        .then(setQuality)
+        .catch(() => setQuality(null))
+        .finally(() => setQualityLoading(false))
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Upload failed.')
     } finally {
@@ -33,18 +103,95 @@ export default function Home() {
     }
   }
 
-  async function handleAsk(question: string) {
+  function finishAsk(res: AskResponse) {
+    setAnswer(res)
+    setProgress(p => ({ ...p, active: false, finishedAt: Date.now() }))
+    setAsking(false)
+    refreshDaily()
+    refreshRuns()
+  }
+
+  /** Fallback path: plain POST /ask (used if SSE is unavailable or errors). */
+  async function askViaPost(datasetId: string, question: string) {
+    try {
+      const res = await askQuestion(datasetId, question)
+      finishAsk(res)
+    } catch (err) {
+      setAskError(err instanceof Error ? err.message : 'Something went wrong.')
+      setProgress(p => ({ ...p, active: false, finishedAt: Date.now() }))
+      setAsking(false)
+    }
+  }
+
+  function handleAsk(question: string) {
     if (!dataset) return
+    const datasetId = dataset.dataset_id
     setAsking(true)
     setAskError(null)
     setAnswer(null)
+    setProgress({ active: true, steps: [], startedAt: Date.now(), finishedAt: null })
+
+    esRef.current?.close()
+
+    // Prefer the SSE stream for live progress; fall back to POST /ask on any
+    // failure so the primary journey never breaks.
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      void askViaPost(datasetId, question)
+      return
+    }
+
+    let settled = false
+    let es: EventSource
     try {
-      const res = await askQuestion(dataset.dataset_id, question)
-      setAnswer(res)
-    } catch (err) {
-      setAskError(err instanceof Error ? err.message : 'Something went wrong.')
-    } finally {
-      setAsking(false)
+      es = new EventSource(askStreamUrl(datasetId, question))
+    } catch {
+      void askViaPost(datasetId, question)
+      return
+    }
+    esRef.current = es
+
+    const fallback = () => {
+      if (settled) return
+      settled = true
+      es.close()
+      void askViaPost(datasetId, question)
+    }
+
+    const onData = (raw: string) => {
+      if (settled) return
+      let obj: Record<string, unknown>
+      try {
+        obj = JSON.parse(raw) as Record<string, unknown>
+      } catch {
+        return
+      }
+      if (typeof obj.step === 'string' && obj.step.trim()) {
+        const label = obj.step
+        setProgress(p => ({ ...p, steps: [...p.steps, label] }))
+      }
+      // A terminal event may carry the final result directly, or wrap it.
+      if (isFinalPayload(obj)) {
+        const payload = (obj.result_response ?? obj.data ?? obj) as unknown
+        const res = payload as AskResponse
+        if (res && (res.answer !== undefined || res.result !== undefined || res.run_id)) {
+          settled = true
+          es.close()
+          finishAsk(res)
+        }
+      }
+      if (obj.type === 'error' || (typeof obj.error === 'string' && obj.type !== 'result')) {
+        fallback()
+      }
+    }
+
+    es.onmessage = e => onData(e.data)
+    // Some servers use named events — listen defensively.
+    ;['step', 'progress', 'done', 'result'].forEach(name =>
+      es.addEventListener(name, (e: MessageEvent) => onData(e.data)),
+    )
+    es.onerror = () => {
+      // EventSource errors on stream close too; only fall back if unsettled.
+      fallback()
     }
   }
 
@@ -79,6 +226,9 @@ export default function Home() {
             )}
           </section>
 
+          {/* Data-quality flags for the current dataset */}
+          {dataset && <QualityPanel report={quality} loading={qualityLoading} />}
+
           {/* 2 · Question */}
           <section
             aria-label="Ask a question"
@@ -87,9 +237,12 @@ export default function Home() {
             <QuestionBox enabled={!!dataset && !uploading} loading={asking} onAsk={handleAsk} />
           </section>
 
+          {/* Live progress + elapsed timer */}
+          {(progress.active || progress.steps.length > 0) && <Progress state={progress} />}
+
           {/* 3 · Answer / states */}
           <section aria-label="Answer" aria-live="polite">
-            {asking && (
+            {asking && !progress.active && (
               <div
                 data-testid="answer-loading"
                 className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-6 text-sm text-gray-600 shadow-sm"
@@ -122,16 +275,22 @@ export default function Home() {
                 </p>
                 <p className="mt-1 text-xs text-gray-400">
                   {dataset
-                    ? 'Try “What is the total revenue?”'
+                    ? 'Try “What is the total revenue by region?”'
                     : 'Upload a CSV or Excel file to get started.'}
                 </p>
               </div>
             )}
           </section>
+
+          {/* Run history */}
+          <RunHistory runs={runs} />
         </div>
 
-        {/* Coming-soon rail */}
-        <ComingSoonSidebar />
+        {/* Right rail: cost meter + upcoming features */}
+        <div className="space-y-6">
+          <CostMeter answer={answer} daily={daily} />
+          <ComingSoonSidebar />
+        </div>
       </div>
     </main>
   )

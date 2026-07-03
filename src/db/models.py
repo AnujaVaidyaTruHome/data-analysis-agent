@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import Integer, Text, TIMESTAMP
+from sqlalchemy import Float, Integer, Text, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -33,6 +33,12 @@ class RunRow(Base):
     answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[int | None] = mapped_column(Integer, nullable=True, default=1)
+    # Phase 2 chart + cost columns (all nullable)
+    chart_spec_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True, default=0)
+    cost_usd: Mapped[float | None] = mapped_column(Float, nullable=True, default=0)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, default=_now
     )
@@ -54,6 +60,18 @@ class Dataset(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     column_count: Mapped[int] = mapped_column(Integer, nullable=False)
     columns_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # Phase 2 quality profiling (nullable)
+    quality_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True), nullable=False, default=_now
     )
+
+
+class DailyCost(Base):
+    __tablename__ = "daily_cost"
+
+    date: Mapped[str] = mapped_column(Text, primary_key=True)  # YYYY-MM-DD local
+    query_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_in: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_out: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cost_usd: Mapped[float] = mapped_column(Float, nullable=False, default=0)

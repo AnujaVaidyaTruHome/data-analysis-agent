@@ -33,3 +33,9 @@ class LLMClient:
 
     def call_model(self, prompt: str, *, system: str | None = None) -> str:
         return self._provider.call_model(prompt, system=system)
+
+    def call_model_usage(
+        self, prompt: str, *, system: str | None = None
+    ) -> tuple[str, dict]:
+        """Return ``(text, {"tokens_in": int, "tokens_out": int})``."""
+        return self._provider.call_model_usage(prompt, system=system)

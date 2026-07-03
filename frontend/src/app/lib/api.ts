@@ -32,6 +32,14 @@ export interface AskResult {
   rows: unknown[]
 }
 
+/** Rule-based chart selection from the result shape. `type: "none"` → no chart. */
+export interface ChartSpec {
+  type: 'bar' | 'line' | 'pie' | 'scatter' | 'none'
+  x?: string | null
+  y?: string | null
+  series?: string | null
+}
+
 export interface AskResponse {
   run_id: string
   status: string
@@ -41,6 +49,45 @@ export interface AskResponse {
   result?: AskResult | null
   attempts?: number
   error?: string | null
+  chart_spec?: ChartSpec | null
+  tokens_in?: number | null
+  tokens_out?: number | null
+  cost_usd?: number | null
+  duration_ms?: number | null
+}
+
+/** One row in the run-history list (`GET /runs`). */
+export interface RunSummary {
+  run_id: string
+  status: string
+  question: string
+  created_at?: string | null
+}
+
+/** Full run detail (`GET /runs/{id}`) — superset of AskResponse fields. */
+export interface RunDetail extends AskResponse {
+  question: string
+  created_at?: string | null
+}
+
+/** Today's running cost total (`GET /cost/daily`). */
+export interface DailyCost {
+  query_count: number
+  tokens_in: number
+  tokens_out: number
+  cost_usd: number
+}
+
+export interface QualityFlag {
+  column: string
+  issue: string
+  detail?: string | null
+  count?: number | null
+}
+
+export interface QualityReport {
+  flags: QualityFlag[]
+  [key: string]: unknown
 }
 
 /** Thrown for any non-2xx response, carrying the friendliest message we can find. */
@@ -136,4 +183,46 @@ export async function askQuestion(datasetId: string, question: string): Promise<
   }
   const body = await parseJson(res)
   return unwrap<AskResponse>(body, res.status, res.ok)
+}
+
+async function getJson<T>(path: string): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path)
+  } catch {
+    throw new ApiError('Network error — is the server running?')
+  }
+  const body = await parseJson(res)
+  return unwrap<T>(body, res.status, res.ok)
+}
+
+/** Run history, newest first. */
+export function listRuns(): Promise<RunSummary[]> {
+  return getJson<RunSummary[]>('/runs')
+}
+
+/** Full detail for a single run (answer + recorded SQL + result). */
+export function getRun(id: string): Promise<RunDetail> {
+  return getJson<RunDetail>(`/runs/${encodeURIComponent(id)}`)
+}
+
+/** Today's running token/cost total. */
+export function getDailyCost(): Promise<DailyCost> {
+  return getJson<DailyCost>('/cost/daily')
+}
+
+/** Data-quality report for a dataset. */
+export function getQuality(datasetId: string): Promise<QualityReport> {
+  return getJson<QualityReport>(`/datasets/${encodeURIComponent(datasetId)}/quality`)
+}
+
+/** Direct-download URL for a run's derived CSV (same-origin, root-absolute). */
+export function exportCsvUrl(runId: string): string {
+  return `/runs/${encodeURIComponent(runId)}/export.csv`
+}
+
+/** SSE URL for the live-progress ask stream. */
+export function askStreamUrl(datasetId: string, question: string): string {
+  const params = new URLSearchParams({ dataset_id: datasetId, question })
+  return `/ask/stream?${params.toString()}`
 }

@@ -48,15 +48,8 @@ interface Stub {
   blurb: string
 }
 
-const PHASE_2_STUBS: Stub[] = [
-  { title: 'Interactive chart', phase: 'P2', blurb: 'Auto-chart the result — bar, line and pie, zoom and hover.' },
-  { title: 'Rich sortable table', phase: 'P2', blurb: 'Sort, filter and paginate the full result set.' },
-  { title: 'Live progress steps', phase: 'P2', blurb: 'Watch each analysis step stream in with an elapsed timer.' },
-  { title: 'Cost meter', phase: 'P2', blurb: 'Tokens for this query plus your running daily total.' },
-  { title: 'Data-quality flags', phase: 'P2', blurb: 'Nulls, duplicates and outliers surfaced per column.' },
-  { title: 'Download derived CSV', phase: 'P2', blurb: 'Export the full result or save it as a new dataset.' },
-  { title: 'Run history', phase: 'P2', blurb: 'Revisit every question and answer, newest first.' },
-]
+// Phase 2 features are now REAL surfaces on the page (chart, sortable table,
+// progress, cost meter, quality flags, CSV export, run history) — no stubs here.
 
 const PHASE_3_STUBS: Stub[] = [
   { title: 'Dataset library', phase: 'P3', blurb: 'Browse uploads and derived tables in a drawer.' },
@@ -70,18 +63,6 @@ const PHASE_3_STUBS: Stub[] = [
 export function ComingSoonSidebar() {
   return (
     <aside className="space-y-6" aria-label="Upcoming features">
-      <section>
-        <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
-          Phase 2 · coming soon
-        </h2>
-        <div className="space-y-3">
-          {PHASE_2_STUBS.map(s => (
-            <StubCard key={s.title} title={s.title} phase={s.phase}>
-              {s.blurb}
-            </StubCard>
-          ))}
-        </div>
-      </section>
       <section>
         <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-gray-400">
           Phase 3 · coming soon

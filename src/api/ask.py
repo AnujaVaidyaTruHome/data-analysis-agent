@@ -29,6 +29,13 @@ def _result(run: RunRow) -> dict:
         return {"columns": [], "rows": []}
 
 
+def _chart_spec(run: RunRow) -> dict | None:
+    try:
+        return json.loads(run.chart_spec_json) if run.chart_spec_json else None
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
 @router.post("/ask")
 def ask(req: AskRequest, session: Session = Depends(get_session)) -> dict:
     dataset = session.get(Dataset, req.dataset_id)
@@ -48,6 +55,11 @@ def ask(req: AskRequest, session: Session = Depends(get_session)) -> dict:
             "sql": run.sql,
             "plan": run.plan,
             "result": _result(run),
+            "chart_spec": _chart_spec(run),
+            "tokens_in": run.tokens_in or 0,
+            "tokens_out": run.tokens_out or 0,
+            "cost_usd": run.cost_usd or 0.0,
+            "duration_ms": run.duration_ms,
             "attempts": run.attempts,
             "error": run.error_message,
         }

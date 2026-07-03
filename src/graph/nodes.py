@@ -15,6 +15,7 @@ from pathlib import Path
 
 from analytics import duckdb_engine
 from config.settings import get_settings
+from graph.chart import select_chart
 from graph.state import AgentState
 from llm.client import LLMClient
 from observability.events import get_logger
@@ -52,6 +53,41 @@ def _node(fn):
         return result
 
     return wrapper
+
+
+def _token_delta(state: AgentState, usage: dict) -> dict:
+    """Accumulate this call's usage onto the running per-run token totals."""
+    return {
+        "tokens_in": int(state.get("tokens_in", 0) or 0) + int(usage.get("tokens_in", 0) or 0),
+        "tokens_out": int(state.get("tokens_out", 0) or 0) + int(usage.get("tokens_out", 0) or 0),
+    }
+
+
+def _clean_number(value: object) -> object:
+    """Round float tails so the model never sees ``7999.999999999999``.
+
+    Whole-valued floats collapse to int; other floats round to 2 decimals.
+    Non-numeric values pass through untouched. Does NOT touch stored results —
+    only what is shown to / spoken by the model.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        rounded = round(value, 2)
+        if rounded == int(rounded):
+            return int(rounded)
+        return rounded
+    return value
+
+
+def _clean_preview_rows(rows: list) -> list:
+    cleaned = []
+    for row in rows or []:
+        try:
+            cleaned.append([_clean_number(cell) for cell in row])
+        except TypeError:
+            cleaned.append(row)
+    return cleaned
 
 
 _FENCE = re.compile(r"^```(?:json|sql)?\s*|\s*```$", re.IGNORECASE)
@@ -107,20 +143,22 @@ def plan_and_generate_sql(state: AgentState) -> dict:
         f"Question: {state.get('question', '')}\n\n"
         'Respond with ONLY a JSON object: {"plan": "...", "sql": "..."}'
     )
-    raw = LLMClient().call_model(prompt, system=system)
+    raw, usage = LLMClient().call_model_usage(prompt, system=system)
+    tokens = _token_delta(state, usage)
     parsed = _extract_json(raw)
 
     plan = parsed.get("plan")
     sql = parsed.get("sql")
     if not isinstance(plan, str) or not isinstance(sql, str) or not sql.strip():
-        return {"error": "LLM plan/sql output failed schema validation"}
+        return {"error": "LLM plan/sql output failed schema validation", **tokens}
     if not duckdb_engine.is_read_only_select(sql):
         return {
             "plan": plan,
             "sql": sql,
             "error": "Generated SQL is not a single read-only SELECT/WITH query",
+            **tokens,
         }
-    return {"plan": plan, "sql": sql}
+    return {"plan": plan, "sql": sql, **tokens}
 
 
 @_node
@@ -153,7 +191,8 @@ def retry_sql(state: AgentState) -> dict:
         f"DuckDB error:\n{state.get('last_sql_error', '')}\n\n"
         'Respond with ONLY a JSON object: {"sql": "..."}'
     )
-    raw = LLMClient().call_model(prompt, system=system)
+    raw, usage = LLMClient().call_model_usage(prompt, system=system)
+    tokens = _token_delta(state, usage)
     try:
         parsed = _extract_json(raw)
         sql = parsed.get("sql")
@@ -162,22 +201,26 @@ def retry_sql(state: AgentState) -> dict:
     if not isinstance(sql, str) or not sql.strip():
         # Could not repair — keep the failing SQL; execute_sql will fail again and
         # the bounded attempts counter will eventually route to handle_error.
-        return {"last_sql_error": state.get("last_sql_error")}
+        return {"last_sql_error": state.get("last_sql_error"), **tokens}
     if not duckdb_engine.is_read_only_select(sql):
         return {
             "sql": sql,
             "last_sql_error": "Repaired SQL is not a single read-only SELECT/WITH query",
+            **tokens,
         }
-    return {"sql": sql}
+    return {"sql": sql, **tokens}
 
 
 @_node
 def summarize_answer(state: AgentState) -> dict:
     """One Gemini call → plain-English answer grounded in the result preview."""
     system = _load_prompt("summarize.md")
+    columns = state.get("result_columns", []) or []
+    rows = state.get("result_rows", []) or []
+    # Clean float tails ONLY for what the model sees — stored result is untouched.
     preview = {
-        "columns": state.get("result_columns", []),
-        "rows": state.get("result_rows", []),
+        "columns": columns,
+        "rows": _clean_preview_rows(rows),
     }
     prompt = (
         f"Question: {state.get('question', '')}\n\n"
@@ -185,12 +228,15 @@ def summarize_answer(state: AgentState) -> dict:
         f"SQL executed:\n{state.get('sql', '')}\n\n"
         f"Query result (JSON):\n{json.dumps(preview)}\n\n"
         "Write a concise plain-English answer. Only use numbers present in the "
-        "result above; never invent figures."
+        "result above; never invent figures. Format numbers cleanly with "
+        "thousands separators and at most 2 decimals."
     )
-    answer = LLMClient().call_model(prompt, system=system)
+    answer, usage = LLMClient().call_model_usage(prompt, system=system)
+    tokens = _token_delta(state, usage)
+    chart_spec = select_chart(state.get("question", ""), columns, rows)
     if not answer or not answer.strip():
-        return {"error": "LLM returned an empty answer"}
-    return {"answer": answer.strip()}
+        return {"error": "LLM returned an empty answer", **tokens}
+    return {"answer": answer.strip(), "chart_spec": chart_spec, **tokens}
 
 
 @_node

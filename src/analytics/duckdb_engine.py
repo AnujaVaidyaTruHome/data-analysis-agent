@@ -260,6 +260,54 @@ def execute_read_only(sql: str, table_name: str | None = None) -> dict:
     return {"columns": columns, "rows": rows, "truncated": truncated}
 
 
+def open_read_only(sql: str, batch_size: int = 2000):
+    """Open a validated read-only SELECT for FULL-result streaming.
+
+    Returns ``(columns, row_iterator)`` where ``row_iterator`` yields the ENTIRE
+    result set in batches (no ``result_preview_rows`` cap) with each value
+    JSON-coerced. Used by the CSV export path to stream truthfully.
+    """
+    if not is_read_only_select(sql):
+        raise ValueError("not a read-only SELECT")
+
+    conn = _connection()
+    cur = conn.execute(sql)
+    columns = [d[0] for d in cur.description]
+
+    def _rows():
+        while True:
+            batch = cur.fetchmany(int(batch_size))
+            if not batch:
+                break
+            for row in batch:
+                yield [_coerce(val) for val in row]
+
+    return columns, _rows()
+
+
+def create_table_as(table_name: str, sql: str) -> dict:
+    """Materialise a validated read-only SELECT into a new DuckDB table.
+
+    Uses ``CREATE TABLE AS <select>`` (fails if the table already exists) and
+    returns the new table's profile. Raises ``ValueError`` if ``sql`` is not a
+    single read-only SELECT.
+    """
+    if not is_read_only_select(sql):
+        raise ValueError("not a read-only SELECT")
+
+    conn = _connection()
+    qname = _quote_ident(table_name)
+    try:
+        conn.execute(f"CREATE TABLE {qname} AS {sql}")
+    except Exception as exc:  # noqa: BLE001 — surface a clean reason, no orphan
+        conn.execute(f"DROP TABLE IF EXISTS {qname}")
+        raise ValueError(f"Could not create derived table: {exc}") from exc
+
+    profile = _profile(conn, table_name, include_samples=True)
+    profile["extra_sheets_present"] = False
+    return profile
+
+
 def schema_summary(table_name: str, sample_rows: int = 5) -> str:
     """Compact human/LLM-readable summary: table, row count, columns, samples."""
     conn = _connection()
